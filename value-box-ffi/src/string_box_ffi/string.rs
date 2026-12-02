@@ -50,6 +50,31 @@ pub unsafe extern "C" fn boxer_string_from_utf8_string(
     OwnedPtr::new(unsafe { StringBox::from_utf8_string_data(data, length) })
 }
 
+/// Copy exactly `length` UTF-8 bytes, preserving embedded NULs.
+/// A zero length creates an empty string. Invalid UTF-8 or a null pointer with
+/// a nonzero length returns a null handle.
+///
+/// # Safety
+///
+/// A non-null `data` must be readable for `length` bytes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxer_string_from_utf8_buffer(
+    data: *const u8,
+    length: usize,
+) -> OwnedPtr<StringBox> {
+    if length == 0 {
+        return boxer_string_create();
+    }
+    if data.is_null() || length > isize::MAX as usize {
+        return OwnedPtr::null();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, length) };
+    match std::str::from_utf8(bytes) {
+        Ok(text) => OwnedPtr::new(StringBox::from_string(text.to_owned())),
+        Err(_) => OwnedPtr::null(),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn boxer_string_drop(string_box: OwnedPtr<StringBox>) {
     drop(string_box);
@@ -116,4 +141,33 @@ pub extern "C" fn boxer_string_utf16_position_to_char_index(
     string_box
         .with_ref_ok(|string| string.utf16_position_to_char_index(index))
         .or_log(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_buffer_copies_exactly_the_requested_bytes() {
+        let mut bytes = [b'A', 0, 0xc3, 0xa9, 0xff];
+        let string = unsafe { boxer_string_from_utf8_buffer(bytes.as_ptr(), 4) };
+        assert!(!string.is_null());
+        bytes[0] = b'B';
+        assert_eq!(
+            string
+                .with_value_ok(|text| text.as_str().to_owned())
+                .unwrap(),
+            "A\0é"
+        );
+        assert!(unsafe { boxer_string_from_utf8_buffer(bytes.as_ptr(), bytes.len()) }.is_null());
+        assert!(unsafe { boxer_string_from_utf8_buffer(std::ptr::null(), 1) }.is_null());
+
+        let empty = unsafe { boxer_string_from_utf8_buffer(std::ptr::null(), 0) };
+        assert!(!empty.is_null());
+        assert!(
+            empty
+                .with_value_ok(|text| text.as_str().is_empty())
+                .unwrap()
+        );
+    }
 }
